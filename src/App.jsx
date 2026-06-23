@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import Landing          from './components/Landing'
 import UserTypeSelection from './components/UserTypeSelection'
 import Instructions     from './components/Instructions'
@@ -24,26 +24,56 @@ export default function App() {
   const [questions,     setQuestions]     = useState([])
   const [mcqAnswers,    setMcqAnswers]    = useState([])
   const [recallAnswers, setRecallAnswers] = useState([])
+  const reportTimeoutRef = useRef(null)
 
-  const handleStart = () => setView(VIEWS.USER_TYPE)
+  // Push a real history entry per step so the browser back/forward
+  // buttons walk through the flow instead of doing nothing (SPA == one URL).
+  const goTo = useCallback((nextView) => {
+    window.history.pushState({ view: nextView }, '')
+    setView(nextView)
+  }, [])
+
+  useEffect(() => {
+    window.history.replaceState({ view: VIEWS.LANDING }, '')
+
+    const onPopState = (e) => {
+      // A pending "calculating -> report" transition is no longer valid
+      // once the user has navigated elsewhere via back/forward.
+      if (reportTimeoutRef.current) {
+        clearTimeout(reportTimeoutRef.current)
+        reportTimeoutRef.current = null
+      }
+      setView(e.state?.view || VIEWS.LANDING)
+    }
+
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
+
+  const handleStart = () => goTo(VIEWS.USER_TYPE)
 
   const handleUserType = (ut) => {
     setUserType(ut)
     setQuestions(getQuestions(ut.category))
-    setView(VIEWS.INSTRUCTIONS)
+    goTo(VIEWS.INSTRUCTIONS)
   }
 
-  const handleBegin = () => setView(VIEWS.ASSESSMENT)
+  const handleBegin = () => goTo(VIEWS.ASSESSMENT)
 
   const handleAssessmentComplete = (answers) => {
     setMcqAnswers(answers)
-    setView(VIEWS.RECALL)
+    goTo(VIEWS.RECALL)
   }
 
   const handleRecallComplete = (rAnswers) => {
     setRecallAnswers(rAnswers)
+    // Calculating is a transient screen, not a real step: keep it off the
+    // history stack so "back" from the report skips straight to recall.
     setView(VIEWS.CALCULATING)
-    setTimeout(() => setView(VIEWS.REPORT), 1800)
+    reportTimeoutRef.current = setTimeout(() => {
+      reportTimeoutRef.current = null
+      goTo(VIEWS.REPORT)
+    }, 1800)
   }
 
   const handleRetake = () => {
@@ -51,7 +81,7 @@ export default function App() {
     setQuestions([])
     setMcqAnswers([])
     setRecallAnswers([])
-    setView(VIEWS.LANDING)
+    goTo(VIEWS.LANDING)
   }
 
   if (view === VIEWS.LANDING)
@@ -61,10 +91,14 @@ export default function App() {
     return <UserTypeSelection onSelect={handleUserType} />
 
   if (view === VIEWS.INSTRUCTIONS)
-    return <Instructions userType={userType} onBegin={handleBegin} />
+    return userType
+      ? <Instructions userType={userType} onBegin={handleBegin} />
+      : <Landing onStart={handleStart} />
 
   if (view === VIEWS.ASSESSMENT)
-    return <Assessment questions={questions} onComplete={handleAssessmentComplete} />
+    return questions.length > 0
+      ? <Assessment questions={questions} onComplete={handleAssessmentComplete} />
+      : <Landing onStart={handleStart} />
 
   if (view === VIEWS.RECALL)
     return <RecallSection checks={RECALL_CHECKS} onComplete={handleRecallComplete} />
@@ -73,14 +107,16 @@ export default function App() {
     return <CalculatingScreen />
 
   if (view === VIEWS.REPORT)
-    return (
-      <Report
-        answers={mcqAnswers}
-        recallAnswers={recallAnswers}
-        userType={userType}
-        onRetake={handleRetake}
-      />
-    )
+    return userType && mcqAnswers.length > 0
+      ? (
+        <Report
+          answers={mcqAnswers}
+          recallAnswers={recallAnswers}
+          userType={userType}
+          onRetake={handleRetake}
+        />
+      )
+      : <Landing onStart={handleStart} />
 
   return null
 }
